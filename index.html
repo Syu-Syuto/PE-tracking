@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>体育授業用 動作可視化ツール</title>
+    <style>
+        /* 全体のレイアウト設定（余白なし、全画面） */
+        body {
+            font-family: 'Helvetica Neue', Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            background-color: #000;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+        }
+        .container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        video, canvas {
+            position: absolute;
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+        }
+        /* 鏡面モード時の反転用クラス */
+        .mirrored {
+            transform: scaleX(-1);
+        }
+        canvas {
+            z-index: 2;
+            pointer-events: none; /* UIのクリックを妨げないようにする */
+        }
+        
+        .loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 18px;
+            z-index: 3;
+            background: rgba(0,0,0,0.8);
+            padding: 15px 30px;
+            border-radius: 30px;
+            border: 1px solid #555;
+        }
+
+        /* --- 画面上に浮いている独立ボタン（録画・全画面） --- */
+        .floating-btn {
+            position: absolute;
+            z-index: 20;
+            padding: 12px 20px;
+            font-size: 16px;
+            font-weight: bold;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.5);
+            transition: background 0.3s, transform 0.1s;
+        }
+        .floating-btn:active {
+            transform: scale(0.95);
+        }
+        /* 録画ボタン（右上） */
+        .top-right {
+            top: 20px;
+            right: 20px;
+            background-color: #d9534f;
+            color: white;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            border-radius: 25px;
+        }
+        .top-right:hover { background-color: #c9302c; }
+        .top-right.recording {
+            background-color: #c9302c;
+            animation: pulse 1.5s infinite;
+        }
+        /* 全画面ボタン（右下・YouTube風） */
+        .bottom-right {
+            bottom: 20px;
+            right: 20px;
+            background-color: rgba(40, 40, 40, 0.8);
+            color: white;
+            border: 1px solid #666;
+        }
+        .bottom-right:hover { background-color: rgba(80, 80, 80, 0.9); }
+
+        .rec-indicator { display: none; }
+        .rec-indicator.show { display: inline-block; color: white; }
+        
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(217, 83, 79, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(217, 83, 79, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(217, 83, 79, 0); }
+        }
+
+        /* --- サイドバー（設定ドロワー） --- */
+        .sidebar {
+            position: absolute;
+            top: 0;
+            right: -320px; /* 初期は隠す */
+            width: 320px;
+            height: 100%;
+            background: rgba(30, 30, 30, 0.95);
+            backdrop-filter: blur(8px);
+            transition: right 0.3s ease;
+            z-index: 15; /* 録画ボタンより下、キャンバスより上 */
+            box-sizing: border-box;
+            padding: 80px 20px 30px 20px; /* 上部に録画ボタン用の余白 */
+            display: flex;
+            flex-direction: column;
+            gap: 25px;
+            border-left: 1px solid #444;
+        }
+        .sidebar.open {
+            right: 0;
+        }
+        /* サイドバーを開閉するタブ */
+        .sidebar-toggle {
+            position: absolute;
+            top: 50%;
+            left: -45px;
+            width: 45px;
+            height: 100px;
+            background: rgba(30, 30, 30, 0.95);
+            border-left: 1px solid #444;
+            border-top: 1px solid #444;
+            border-bottom: 1px solid #444;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            cursor: pointer;
+            border-radius: 12px 0 0 12px;
+            transform: translateY(-50%);
+            font-size: 20px;
+        }
+        .sidebar-toggle:hover { background: rgba(60, 60, 60, 0.95); }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .form-group label {
+            font-size: 13px;
+            color: #aaa;
+            font-weight: bold;
+        }
+        .mode-select {
+            padding: 12px;
+            font-size: 15px;
+            border-radius: 6px;
+            border: 1px solid #555;
+            background-color: #222;
+            color: white;
+            cursor: pointer;
+            width: 100%;
+        }
+        .instruction-box {
+            background: rgba(0, 0, 0, 0.5);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            line-height: 1.5;
+            color: #ddd;
+            border: 1px solid #444;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container" id="app_container">
+        <div id="loading" class="loading">AIモデルを読み込み中...</div>
+        
+        <!-- 初期状態を鏡像に設定 -->
+        <video id="webcam" class="mirrored" autoplay playsinline></video>
+        <canvas id="output_canvas" class="mirrored"></canvas>
+        
+        <!-- 画面右上の録画ボタン -->
+        <button id="floating_record_btn" class="floating-btn top-right">
+            <span id="rec_indicator" class="rec-indicator">●</span>
+            <span id="record_text">録画開始</span>
+        </button>
+
+        <!-- 画面右下の全画面ボタン（YouTube風） -->
+        <button id="fullscreen_btn" class="floating-btn bottom-right">
+            [ ] 全画面
+        </button>
+
+        <!-- 設定用サイドバー -->
+        <div class="sidebar" id="sidebar">
+            <div class="sidebar-toggle" id="sidebar_toggle">
+                <span id="toggle_icon">◀</span>
+            </div>
+            
+            <h3 style="margin: 0; border-bottom: 1px solid #555; padding-bottom: 10px;">可視化設定</h3>
+
+            <div class="form-group">
+                <label>画面表示設定</label>
+                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: white; font-size: 15px;">
+                    <input type="checkbox" id="mirror_toggle" checked style="width: 18px; height: 18px;">
+                    左右反転（鏡面モード）
+                </label>
+            </div>
+            
+            <div class="form-group">
+                <label>スポーツのカテゴリ</label>
+                <select id="category_select" class="mode-select">
+                    <option value="others">器械運動・陸上・武道・ダンス</option>
+                    <option value="ball">球技</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>トラッキング種目</label>
+                <select id="mode_select" class="mode-select">
+                    <!-- Javascriptで動的に生成 -->
+                </select>
+            </div>
+
+            <!-- ガイドメッセージ表示領域 -->
+            <div id="instruction" class="instruction-box">
+                全身の動きをトラッキングします
+            </div>
+        </div>
+    </div>
+
+    <!-- MediaPipe Tasks Vision 読み込み -->
+    <script type="module">
+        import {
+            PoseLandmarker,
+            FilesetResolver,
+            DrawingUtils
+        } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8";
+
+        // --- トラッキング定義データ ---
+        const sportsData = {
+            "others": [
+                { id: "all", name: "総合 (全身)", desc: "全身の動きを不透明度100%でトラッキングします。", highlights: [] },
+                { id: "mat", name: "マット運動", desc: "【マット運動】\n腰回りの角度に注目し、体の丸まり具合を確認します。", highlights: [{p1:11, p2:23, p3:25, color:"#FF5722", label:"腰の丸み"}] },
+                { id: "vault", name: "跳び箱", desc: "【跳び箱】\n腕の突っ張りと踏み切り姿勢を確認します。", highlights: [{p1:11, p2:13, p3:15, color:"#2196F3", label:"左腕"}, {p1:12, p2:14, p3:16, color:"#2196F3", label:"右腕"}] },
+                { id: "bar", name: "鉄棒 (逆上がり)", desc: "【鉄棒】\n腕の引きつけ(肘の角度)とお腹と鉄棒の距離を確認します。", highlights: [{p1:11, p2:13, p3:15, color:"#E91E63", label:"左肘"}, {p1:12, p2:14, p3:16, color:"#E91E63", label:"右肘"}] },
+                { id: "sprint", name: "短距離走・リレー", desc: "【短距離走】\n腕の振りと股関節の上がり具合を確認します。", highlights: [{p1:11, p2:23, p3:25, color:"#00BCD4", label:"左もも"}, {p1:12, p2:24, p3:26, color:"#00BCD4", label:"右もも"}] },
+                { id: "long_run", name: "長距離走", desc: "【長距離走】\nリラックスした姿勢と体幹の軸を確認します。", highlights: [{p1:0, p2:11, p3:23, color:"#8BC34A", label:"体幹軸(左)"}, {p1:0, p2:12, p3:24, color:"#8BC34A", label:"体幹軸(右)"}] },
+                { id: "hurdle", name: "ハードル走", desc: "【ハードル】\n振り上げ脚の真っ直ぐな伸びと抜き脚を確認します。", highlights: [{p1:23, p2:25, p3:27, color:"#FFC107", label:"左膝"}, {p1:24, p2:26, p3:28, color:"#FFC107", label:"右膝"}] },
+                { id: "jump", name: "走り幅跳び・高跳び", desc: "【跳躍】\n踏み切り脚の力強い伸びと空中姿勢を確認します。", highlights: [{p1:23, p2:25, p3:27, color:"#4CAF50", label:"左脚"}, {p1:24, p2:26, p3:28, color:"#4CAF50", label:"右脚"}] },
+                { id: "judo", name: "柔道", desc: "【柔道】\n常に重心を低く保つ姿勢（両膝のタメ）を確認します。", highlights: [{p1:23, p2:25, p3:27, color:"#FF9800", label:"左膝"}, {p1:24, p2:26, p3:28, color:"#FF9800", label:"右膝"}] },
+                { id: "kendo", name: "剣道", desc: "【剣道】\n打突時の右手の伸びと右足の踏み込みを確認します。", highlights: [{p1:12, p2:14, p3:16, color:"#F44336", label:"右腕"}, {p1:24, p2:26, p3:28, color:"#F44336", label:"右脚"}] },
+                { id: "sumo", name: "相撲", desc: "【相撲】\n立ち合い時の重心の低さと前傾姿勢を確認します。", highlights: [{p1:11, p2:23, p3:25, color:"#795548", label:"左腰(重心)"}, {p1:12, p2:24, p3:26, color:"#795548", label:"右腰(重心)"}] }
+            ],
+            "ball": [
+                { id: "basket", name: "バスケ (シュート)", desc: "【バスケ】\nシュート時の右膝のタメと右肘の伸びを確認します。", highlights: [{p1:12, p2:14, p3:16, color:"#9C27B0", label:"右肘"}, {p1:24, p2:26, p3:28, color:"#4CAF50", label:"右膝"}] },
+                { id: "soccer", name: "サッカー (キック)", desc: "【サッカー】\nキック時の軸足の安定と蹴り脚の振りかぶりを確認します。", highlights: [{p1:23, p2:25, p3:27, color:"#009688", label:"左脚"}, {p1:24, p2:26, p3:28, color:"#009688", label:"右脚"}] },
+                { id: "handball", name: "ハンドボール (投球)", desc: "【ハンド】\nジャンプシュート時の体の反りと腕の振りを確認します。", highlights: [{p1:12, p2:14, p3:16, color:"#E91E63", label:"右肘"}] },
+                { id: "volley_receive", name: "バレー (レシーブ)", desc: "【バレー】\nレシーブ時の重心の低さ(両膝の角度)を確認します。", highlights: [{p1:23, p2:25, p3:27, color:"#3F51B5", label:"左膝"}, {p1:24, p2:26, p3:28, color:"#3F51B5", label:"右膝"}] },
+                { id: "volley_spike", name: "バレー (スパイク)", desc: "【バレー】\nスパイク時の腕の引きと高い打点を確認します。", highlights: [{p1:12, p2:14, p3:16, color:"#F44336", label:"右腕"}] },
+                { id: "racket", name: "卓球/バド/テニス", desc: "【ラケット競技】\nスイング時の腕の角度と踏み込み足を確認します。", highlights: [{p1:12, p2:14, p3:16, color:"#FF5722", label:"右腕スイング"}] },
+                { id: "soft_pitch", name: "ソフトボール (投球)", desc: "【ソフト投球】\n投球腕のしなりと角度を確認します。", highlights: [{p1:12, p2:14, p3:16, color:"#673AB7", label:"右腕"}] },
+                { id: "soft_bat", name: "ソフトボール (打撃)", desc: "【ソフト打撃】\nバッティングフォームの腰の回転と肘のたたみを確認します。", highlights: [{p1:11, p2:13, p3:15, color:"#00BCD4", label:"左肘"}, {p1:12, p2:14, p3:16, color:"#00BCD4", label:"右肘"}] }
+            ]
+        };
+
+        // --- DOM Elements ---
+        const container = document.getElementById("app_container");
+        const video = document.getElementById("webcam");
+        const canvasElement = document.getElementById("output_canvas");
+        const canvasCtx = canvasElement.getContext("2d");
+        const loadingDiv = document.getElementById("loading");
+        const instructionDiv = document.getElementById("instruction");
+        
+        const sidebar = document.getElementById("sidebar");
+        const sidebarToggle = document.getElementById("sidebar_toggle");
+        const toggleIcon = document.getElementById("toggle_icon");
+        const categorySelect = document.getElementById("category_select");
+        const modeSelect = document.getElementById("mode_select");
+        const mirrorToggle = document.getElementById("mirror_toggle");
+        
+        const fullscreenBtn = document.getElementById("fullscreen_btn");
+        const recordBtn = document.getElementById("floating_record_btn");
+        const recordText = document.getElementById("record_text");
+        const recIndicator = document.getElementById("rec_indicator");
+        
+        // --- State Variables ---
+        let poseLandmarker = undefined;
+        let lastVideoTime = -1;
+        let mediaRecorder;
+        let recordedChunks = [];
+        let isRecording = false;
+        let isMirrored = true;
+        
+        let currentCategory = "others";
+        let currentMode = "all";
+        let currentSportConfig = sportsData["others"][0];
+
+        let smoothLandmarks = [];
+        const smoothingFactor = 0.5;
+
+        // --- UI Initialization ---
+        function updateModeSelect() {
+            modeSelect.innerHTML = "";
+            const sportsList = sportsData[currentCategory];
+            sportsList.forEach(sport => {
+                const option = document.createElement("option");
+                option.value = sport.id;
+                option.innerText = sport.name;
+                modeSelect.appendChild(option);
+            });
+            currentMode = sportsList[0].id;
+            currentSportConfig = sportsList[0];
+            // 改行を反映させるためにinnerTextを使用
+            instructionDiv.innerText = currentSportConfig.desc;
+        }
+        updateModeSelect();
+
+        // --- MediaPipe Initialization ---
+        async function initPoseLandmarker() {
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
+            );
+            poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task`,
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                outputSegmentationMasks: false,
+                modelComplex: 1 
+            });
+            loadingDiv.style.display = "none";
+            startCamera();
+        }
+        initPoseLandmarker();
+
+        function startCamera() {
+            navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } })
+            .then((stream) => {
+                video.srcObject = stream;
+                video.addEventListener("loadeddata", predictWebcam);
+                
+                const canvasStream = canvasElement.captureStream(30);
+                mediaRecorder = new MediaRecorder(canvasStream, { mimeType: 'video/webm; codecs=vp9' });
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data.size > 0) recordedChunks.push(event.data);
+                };
+                mediaRecorder.onstop = saveRecording;
+            })
+            .catch((err) => { 
+                console.error(err);
+                alert("カメラの起動に失敗しました。権限を確認してください。");
+            });
+        }
+
+        function calculateAngle(p1, p2, p3) {
+            const radians = Math.atan2(p3.y - p2.y, p3.x - p2.x) - Math.atan2(p1.y - p2.y, p1.x - p2.x);
+            let angle = Math.abs((radians * 180.0) / Math.PI);
+            if (angle > 180.0) angle = 360 - angle;
+            return angle;
+        }
+
+        // --- ハイライト描画（太さ300・不透明度100%） ---
+        function drawHighlight(p1Idx, p2Idx, p3Idx, color, labelText) {
+            const p1 = smoothLandmarks[p1Idx];
+            const p2 = smoothLandmarks[p2Idx];
+            const p3 = smoothLandmarks[p3Idx];
+            
+            // 可視性が低い場合でも描画できるよう閾値を少し下げています(0.2)
+            if(p1 && p2 && p3 && p1.visibility > 0.2 && p2.visibility > 0.2 && p3.visibility > 0.2) {
+                canvasCtx.save();
+                canvasCtx.globalAlpha = 1.0; // 不透明度を100%に強制設定
+                
+                // --- 極太線の描画 ---
+                canvasCtx.beginPath();
+                canvasCtx.moveTo(p1.x * canvasElement.width, p1.y * canvasElement.height);
+                canvasCtx.lineTo(p2.x * canvasElement.width, p2.y * canvasElement.height);
+                canvasCtx.lineTo(p3.x * canvasElement.width, p3.y * canvasElement.height);
+                canvasCtx.strokeStyle = color;
+                canvasCtx.lineWidth = 300; // ご要望通り、線の太さを300に設定
+                canvasCtx.lineJoin = "round";
+                canvasCtx.lineCap = "round";
+                canvasCtx.stroke();
+
+                // --- 角度テキストの描画 ---
+                const angle = calculateAngle(p1, p2, p3);
+                canvasCtx.translate(p2.x * canvasElement.width, p2.y * canvasElement.height);
+                
+                // 鏡面モードの場合は文字が裏返らないようにX軸スケールを反転させる
+                if (isMirrored) {
+                    canvasCtx.scale(-1, 1);
+                }
+                
+                // テキスト背景 (黒色 不透明度100%)
+                canvasCtx.fillStyle = "rgba(0, 0, 0, 1.0)";
+                canvasCtx.fillRect(15, -45, 180, 50); 
+                
+                // テキスト本体
+                canvasCtx.font = "bold 30px Arial"; 
+                canvasCtx.fillStyle = color;
+                canvasCtx.fillText(`${labelText}: ${Math.round(angle)}°`, 25, -10);
+                
+                canvasCtx.restore();
+            }
+        }
+
+        // --- メイン描画ループ ---
+        async function predictWebcam() {
+            if (canvasElement.width !== video.videoWidth) {
+                canvasElement.width = video.videoWidth;
+                canvasElement.height = video.videoHeight;
+            }
+
+            let startTimeMs = performance.now();
+            if (lastVideoTime !== video.currentTime) {
+                lastVideoTime = video.currentTime;
+                const results = poseLandmarker.detectForVideo(video, startTimeMs);
+                
+                canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+                canvasCtx.save();
+                
+                // 鏡面モードがオンの場合はCanvas全体の描画を左右反転する
+                if (isMirrored) {
+                    canvasCtx.translate(canvasElement.width, 0);
+                    canvasCtx.scale(-1, 1);
+                }
+                
+                // 1. カメラ映像を描画 (録画用)
+                canvasCtx.drawImage(video, 0, 0, canvasElement.width, canvasElement.height);
+                
+                const drawingUtils = new DrawingUtils(canvasCtx);
+                
+                if (results.landmarks && results.landmarks.length > 0) {
+                    let landmarks = results.landmarks[0];
+                    
+                    // 座標の平滑化処理（ガタつき軽減）
+                    if (smoothLandmarks.length === 0) {
+                        smoothLandmarks = landmarks.map(lm => ({ x: lm.x, y: lm.y, z: lm.z, visibility: lm.visibility }));
+                    } else {
+                        for (let i = 0; i < landmarks.length; i++) {
+                            smoothLandmarks[i].x = smoothLandmarks[i].x * (1 - smoothingFactor) + landmarks[i].x * smoothingFactor;
+                            smoothLandmarks[i].y = smoothLandmarks[i].y * (1 - smoothingFactor) + landmarks[i].y * smoothingFactor;
+                            smoothLandmarks[i].visibility = landmarks[i].visibility;
+                        }
+                    }
+
+                    // 2. ★先に「太さ300のハイライト極太線」を描画する
+                    // （太すぎて元の骨格が見えなくなるのを防ぐため、ハイライトを背景側に描画します）
+                    if (currentSportConfig && currentSportConfig.highlights) {
+                        currentSportConfig.highlights.forEach(h => {
+                            drawHighlight(h.p1, h.p2, h.p3, h.color, h.label);
+                        });
+                    }
+
+                    // 3. 次に「全身の骨格線」を不透明度100%で上から描画する
+                    canvasCtx.globalAlpha = 1.0; 
+                    drawingUtils.drawConnectors(
+                        smoothLandmarks,
+                        PoseLandmarker.POSE_CONNECTIONS,
+                        { color: "rgba(255, 255, 255, 1.0)", lineWidth: 3 }
+                    );
+                    drawingUtils.drawLandmarks(smoothLandmarks, {
+                        color: "rgba(255, 215, 0, 1.0)",
+                        lineWidth: 2,
+                        radius: 4
+                    });
+                }
+                canvasCtx.restore();
+            }
+            window.requestAnimationFrame(predictWebcam);
+        }
+        
+        // --- UI イベントリスナー ---
+        
+        // サイドバー開閉
+        sidebarToggle.addEventListener('click', () => {
+            sidebar.classList.toggle('open');
+            toggleIcon.innerText = sidebar.classList.contains('open') ? "▶" : "◀";
+        });
+
+        // 左右反転トグル
+        mirrorToggle.addEventListener('change', (e) => {
+            isMirrored = e.target.checked;
+            if (isMirrored) {
+                video.classList.add('mirrored');
+                canvasElement.classList.add('mirrored');
+            } else {
+                video.classList.remove('mirrored');
+                canvasElement.classList.remove('mirrored');
+            }
+        });
+
+        // カテゴリ変更
+        categorySelect.addEventListener('change', (e) => {
+            currentCategory = e.target.value;
+            updateModeSelect();
+        });
+
+        // 種目変更
+        modeSelect.addEventListener('change', (e) => {
+            currentMode = e.target.value;
+            currentSportConfig = sportsData[currentCategory].find(s => s.id === currentMode);
+            instructionDiv.innerText = currentSportConfig.desc;
+        });
+
+        // 全画面表示 (右下ボタン)
+        fullscreenBtn.addEventListener('click', () => {
+            if (!document.fullscreenElement) {
+                container.requestFullscreen().catch(err => { alert(`全画面表示に失敗しました`); });
+                fullscreenBtn.innerText = "[ ] 全画面終了";
+            } else {
+                document.exitFullscreen();
+                fullscreenBtn.innerText = "[ ] 全画面表示";
+            }
+        });
+
+        // 録画処理 (右上ボタン)
+        recordBtn.addEventListener('click', () => {
+            if (!isRecording) {
+                recordedChunks = [];
+                mediaRecorder.start();
+                isRecording = true;
+                recordText.innerText = "録画終了";
+                recordBtn.classList.add('recording');
+                recIndicator.classList.add('show');
+            } else {
+                mediaRecorder.stop();
+                isRecording = false;
+                recordText.innerText = "録画開始";
+                recordBtn.classList.remove('recording');
+                recIndicator.classList.remove('show');
+            }
+        });
+
+        function saveRecording() {
+            const blob = new Blob(recordedChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            document.body.appendChild(a);
+            a.style = 'display: none';
+            a.href = url;
+            const date = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+            a.download = `pe-tracking-${date}.webm`;
+            a.click();
+            window.URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+        }
+    </script>
+</body>
+</html>
